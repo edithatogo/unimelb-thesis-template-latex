@@ -9,6 +9,19 @@ from unittest.mock import patch
 from scripts import provenance_manifest as m
 
 class ProvenanceSafetyTests(unittest.TestCase):
+    def test_fresh_checkout_creates_sidecar_parent_and_valid_json(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            revision = 'a' * 40
+            result = {'source': {'revision': revision, 'tracked_dirty': False}}
+            with patch.object(m, 'ROOT', root), \
+                    patch.object(m, 'run_fresh_verify', return_value=revision), \
+                    patch.object(m, 'create_manifest', return_value=result), \
+                    patch('sys.stdout', new_callable=io.StringIO):
+                self.assertEqual(m.main([]), 0)
+            receipt = json.loads((root / 'build/verification/provenance.json').read_text())
+            self.assertEqual(receipt['source_binding'], 'fresh-verified-clean-checkout')
+
     def test_duplicate_keys_and_malformed_receipt_fail_closed(self):
         with tempfile.TemporaryDirectory() as d:
             path=Path(d)/'report.json'

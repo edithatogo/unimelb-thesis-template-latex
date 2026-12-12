@@ -190,6 +190,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--output',type=Path,default=Path('build/verification/provenance.json'))
     args = parser.parse_args(argv)
     path = validate_output_path(ROOT / args.output)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path = validate_output_path(path)
     path.write_text('{"schema_version":1,"status":"running"}\n',encoding='utf-8')
     try:
         verified_revision = run_fresh_verify(ROOT)
