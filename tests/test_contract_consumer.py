@@ -12,6 +12,48 @@ from scripts import contract_consumer as consumer
 
 
 class ProvenanceTests(unittest.TestCase):
+    def test_only_the_digest_checked_validator_with_supported_api_loads(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            library = root / 'validator.py'
+            library.write_text(
+                'class Bundle:\n'
+                '    def __init__(self, root, expected_digest):\n'
+                '        self.compatibility = {"adapter_api_version": "1.0.0"}\n')
+            with patch.object(consumer, 'pinned_inputs', return_value=(root, library)):
+                _, bundle = consumer.load_canonical(root)
+                self.assertEqual(bundle.compatibility['adapter_api_version'], consumer.ADAPTER_VERSION)
+                library.write_text(library.read_text().replace('1.0.0', '9.9.9'))
+                with patch.object(consumer.importlib.util, 'spec_from_file_location', return_value=None):
+                    with self.assertRaisesRegex(consumer.QualificationError, 'load'):
+                        consumer.load_canonical(root)
+                module = SimpleNamespace(Bundle=lambda *args, **kwargs:
+                    SimpleNamespace(compatibility={'adapter_api_version': '9.9.9'}))
+                with patch.object(consumer.importlib.util, 'module_from_spec', return_value=module), \
+                     patch.object(consumer.importlib.util, 'spec_from_file_location',
+                                  return_value=SimpleNamespace(loader=SimpleNamespace(exec_module=lambda _: None))):
+                    with self.assertRaisesRegex(consumer.QualificationError, 'API'):
+                        consumer.load_canonical(root)
+
+    def test_all_three_pinned_byte_identities_must_match(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            paths = ['contracts/thesis/v1/manifest.json', 'contracts/thesis/v1/fixtures.json',
+                     'scripts/thesis_contract.py']
+            for name in paths:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('synthetic-reviewed-input')
+            expected = consumer.digest(root / paths[0])
+            with patch.object(consumer, 'git_revision', return_value=consumer.UPSTREAM_REVISION), \
+                 patch.object(consumer, 'MANIFEST_SHA256', expected), \
+                 patch.object(consumer, 'FIXTURES_SHA256', expected), \
+                 patch.object(consumer, 'LIBRARY_SHA256', expected):
+                self.assertEqual(consumer.pinned_inputs(root), (root / 'contracts/thesis/v1', root / paths[2]))
+                (root / paths[2]).write_text('changed-code')
+                with self.assertRaisesRegex(consumer.QualificationError, 'digest'):
+                    consumer.pinned_inputs(root)
+
     def test_contract_pin_is_immutable_sha_and_manifest_digests(self):
         self.assertEqual(len(consumer.UPSTREAM_REVISION), 40)
         self.assertEqual(len(consumer.MANIFEST_SHA256), 64)
@@ -57,6 +99,21 @@ class PdfProjectionTests(unittest.TestCase):
         source = consumer.render_source(self.configuration)
         self.assertIn(r"\subject{", source)
         self.assertIn(r"\keywords{", source)
+
+    def test_malformed_metadata_and_pdf_inventory_fail_closed(self):
+        for metadata in (None, {}, {'title': 'x'},
+                         {**self.configuration['metadata'], 'academic_units': ['One', 'Two']}):
+            with self.subTest(metadata=metadata), self.assertRaises(consumer.QualificationError):
+                consumer.metadata_values({**self.configuration, 'metadata': metadata})
+        page = 'Synthetic & safe # title\nSynthetic Student\nDoctor of Philosophy\nNovember 2026\nSynthetic School'
+        base = 'Title: Synthetic & safe # title\nAuthor: Synthetic Student\n'
+        for info in (base, base + 'Pages: unknown', base + 'Pages: 0',
+                     base + 'Pages: 2\nPages: 2'):
+            with self.subTest(info=info), self.assertRaises(consumer.QualificationError):
+                consumer.validate_rendered(info, page, self.configuration)
+        with self.assertRaisesRegex(consumer.QualificationError, 'order'):
+            consumer.validate_rendered(base + 'Pages: 2',
+                                       '\n'.join(reversed(page.splitlines())), self.configuration)
 
     def test_supported_fixture_projects_escaped_source_no_shell_escape(self):
         source = consumer.render_source(self.configuration)
