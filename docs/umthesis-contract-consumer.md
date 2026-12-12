@@ -37,6 +37,13 @@ must remain controlled if it contains actual personal information.
 
 ## Closure boundary
 
+This command consumes a previously normalized envelope and emits a reusable
+metadata fragment. The separate `scripts.contract_consumer` qualification
+command (PR #30) replays the pinned canonical fixture catalogue and compiles
+a synthetic metadata-and-abstract specimen. Both identify the same canonical
+manifest; neither owns a second schema. The rendered specimen does not turn
+this source-only receipt into approval of a complete author thesis.
+
 The current status is 'source-only-not-rendered'. Conformance to
 [LaTeX issue #18](https://github.com/edithatogo/unimelb-thesis-template-latex/issues/18)
 requires a separate actual LaTeX rendered-document adapter, shared positive

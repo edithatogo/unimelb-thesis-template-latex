@@ -6,13 +6,16 @@ perform policy approvals or validate final PDFs.
 from __future__ import annotations
 
 from copy import deepcopy
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
+import io
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from scripts import umthesis_contract_consumer as adapter
 
@@ -54,6 +57,101 @@ def envelope(configuration=None):
 
 
 class UmthesisLatexConsumerTests(unittest.TestCase):
+    def invoke(self, source, output, report):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            status = adapter.main(['--input', str(source), '--output', str(output),
+                                   '--report', str(report)])
+        return status, stdout.getvalue(), stderr.getvalue()
+
+    def test_cli_aliases_cannot_overwrite_the_fragment_with_its_receipt(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = root / 'input.json'
+            source.write_text(json.dumps(envelope()))
+            target = root / 'output'
+            target.mkdir()
+            alias = root / 'alias'
+            alias.symlink_to(target, target_is_directory=True)
+            result = self.invoke(source, target / 'same.tex', alias / 'same.tex')
+            self.assertEqual(result[0], 2)
+            self.assertFalse((target / 'same.tex').exists())
+
+    def test_cli_handles_valid_and_malformed_json_without_identity_in_logs(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source, output, report = (root / p for p in ('input.json', 'out/f.tex', 'out/r.json'))
+            source.write_text(json.dumps(envelope()))
+            status, stdout, stderr = self.invoke(source, output, report)
+            self.assertEqual(status, 0, stderr)
+            self.assertEqual(json.loads(report.read_text())['tex_sha256'],
+                             hashlib.sha256(output.read_bytes()).hexdigest())
+            self.assertNotIn('Synthetic Student', stdout + stderr)
+            output.unlink()
+            report.unlink()
+            for payload, code in (('{"x":1,"x":2}', 'duplicate-input-key'),
+                                  ('{"x":NaN}', 'nonfinite-input'),
+                                  ('{', 'invalid-io-or-json'),
+                                  (' ' * 512001, 'oversized-input')):
+                with self.subTest(code=code):
+                    source.write_text(payload)
+                    result = self.invoke(source, output, report)
+                    self.assertEqual(result[0], 2)
+                    self.assertIn(code, result[2])
+                    self.assertFalse(output.exists())
+                    self.assertFalse(report.exists())
+
+    def test_failed_receipt_write_removes_only_new_fragment(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source, output, report = (root / p for p in ('input.json', 'fragment.tex', 'report.json'))
+            source.write_text(json.dumps(envelope()))
+            write = Path.write_text
+            def fail_report(path, *args, **kwargs):
+                if path == report:
+                    raise OSError('synthetic disk failure')
+                return write(path, *args, **kwargs)
+            with patch.object(Path, 'write_text', fail_report):
+                self.assertEqual(self.invoke(source, output, report)[0], 2)
+            self.assertTrue(source.exists())
+            self.assertFalse(output.exists())
+            self.assertFalse(report.exists())
+
+    def test_malformed_envelope_types_are_rejected_before_tex_generation(self):
+        mutations = [
+            ('contract_version', '2.0'), ('purpose', 1), ('double_sided', 0),
+            ('pdf_standards', {}), ('approval_refs', []), ('bibliography', []),
+            ('metadata', []),
+        ]
+        for key, value in mutations:
+            conf = normalized()
+            conf[key] = value
+            with self.subTest(field=key), self.assertRaises(adapter.ConsumerError):
+                adapter.prepare(envelope(conf))
+        for diagnostics in (None, [{}], [{'code': 1, 'path': ''}]):
+            raw = envelope()
+            raw['diagnostics'] = diagnostics
+            with self.subTest(diagnostics=diagnostics), self.assertRaises(adapter.ConsumerError):
+                adapter.prepare(raw)
+        for value in (float('nan'), set()):
+            with self.assertRaises(adapter.ConsumerError):
+                adapter.canonical_digest({'value': value})
+
+    def test_metadata_validation_rejects_unsupported_and_incomplete_records(self):
+        mutations = [
+            ('author', []), ('author', {'unknown': 'x'}),
+            ('academic_units', 'School'), ('academic_units', ['One', 'Two']),
+            ('title', 42), ('title', 'line\nbreak'), ('title', '  '),
+            ('declarations', {'original_work': True, 'word_count': -1}),
+            ('academic_units', []), ('degree', {'kind': 'unknown', 'course': 'Doctor'}),
+            ('declarations', {'word_count': 1}), ('declarations', {'original_work': True}),
+        ]
+        for key, value in mutations:
+            conf = normalized()
+            conf['metadata'][key] = value
+            with self.subTest(field=key, value=value), self.assertRaises(adapter.ConsumerError):
+                adapter.prepare(envelope(conf))
+
     def test_valid_canonical_envelope_produces_bounded_tex_and_receipt(self):
         tex, report = adapter.prepare(envelope())
         self.assertEqual(report["status"], "source-only-not-rendered")

@@ -255,8 +255,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     attempted_outputs = []
     try:
-        paths = (args.input.absolute(), args.output.absolute(), args.report.absolute())
-        if len(set(paths)) != 3 or any(p.is_symlink() for p in paths):
+        paths = (args.input, args.output, args.report)
+        if len({p.resolve() for p in paths}) != 3 or any(p.is_symlink() for p in paths):
             raise ConsumerError("overlapping-input-output")
         if args.output.exists() or args.report.exists():
             raise ConsumerError("output-already-exists")
