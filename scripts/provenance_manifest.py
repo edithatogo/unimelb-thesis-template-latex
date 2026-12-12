@@ -83,10 +83,11 @@ def _require_source(path: Path) -> None:
 
 
 def _git_identity(root: Path) -> tuple[str, bool]:
-    revision = run_command(['git','-C',str(root),'rev-parse','HEAD'],cwd=root,timeout=15).strip()
+    git = ['git', '-c', f'safe.directory={root}', '-C', str(root)]
+    revision = run_command([*git, 'rev-parse', 'HEAD'],cwd=root,timeout=15).strip()
     if not re.fullmatch('[a-f0-9]{40}', revision):
         raise ProvenanceError('invalid Git source revision')
-    dirty = bool(run_command(['git','-C',str(root),'status','--porcelain','--untracked-files=all'],cwd=root,timeout=15).strip())
+    dirty = bool(run_command([*git, 'status', '--porcelain', '--untracked-files=all'],cwd=root,timeout=15).strip())
     return revision, dirty
 
 
@@ -201,7 +202,7 @@ def main(argv: list[str] | None = None) -> int:
         result['source_binding'] = 'fresh-verified-clean-checkout'
     except (OSError, ProvenanceError) as exc:
         path.write_text('{"schema_version":1,"status":"failed"}\n',encoding='utf-8')
-        print(f'Provenance not established: {type(exc).__name__}',file=sys.stderr)
+        print(f'Provenance not established: {exc}',file=sys.stderr)
         return 1
     path.write_text(json.dumps(result,sort_keys=True,indent=2)+'\n',encoding='utf-8')
     print('Provenance evidence emitted (not a reproducibility or compliance certificate)')

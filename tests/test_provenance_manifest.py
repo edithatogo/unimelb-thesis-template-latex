@@ -102,4 +102,42 @@ class ProvenanceTests(unittest.TestCase):
         self.receipt['source_date_epoch']='not-a-date';self.save()
         with self.assertRaisesRegex(m.ProvenanceError,'SOURCE_DATE_EPOCH'):self.create()
 
+    def test_container_git_trust_is_scoped_to_the_current_checkout(self):
+        calls = []
+        def observe(args, **kwargs):
+            calls.append(args)
+            return self.fake_command(args, **kwargs)
+        with patch.object(m, 'run_command', side_effect=observe):
+            self.assertEqual(m._git_identity(self.root), ('f' * 40, False))
+        for command in calls:
+            self.assertEqual(command[:5], ['git', '-c', f'safe.directory={self.root}', '-C', str(self.root)])
+            self.assertNotIn('--global', command)
+            self.assertNotIn('safe.directory=*', command)
+
+    def test_malformed_pdf_fonts_and_tool_versions_fail_closed(self):
+        self.pdf.write_bytes(b'not a PDF file')
+        with self.assertRaisesRegex(m.ProvenanceError, 'PDF header'):
+            self.create()
+        self.pdf.write_bytes(b'%PDF-1.7 synthetic data')
+        for inventory in ('', FONTS.replace('yes yes yes', 'no yes yes')):
+            def wrong_fonts(args, **kwargs):
+                return inventory if args[0] == 'pdffonts' else self.fake_command(args, **kwargs)
+            with self.subTest(inventory=inventory), patch.object(m, 'run_command', side_effect=wrong_fonts), \
+                 self.assertRaisesRegex(m.ProvenanceError, 'font'):
+                m.create_manifest(self.root)
+        def no_version(args, **kwargs):
+            return '' if args[0] == 'lualatex' else self.fake_command(args, **kwargs)
+        with patch.object(m, 'run_command', side_effect=no_version), \
+             self.assertRaisesRegex(m.ProvenanceError, 'version'):
+            m.create_manifest(self.root)
+
+    def test_failed_native_verifier_and_invalid_revision_are_not_evidence(self):
+        with patch.object(m, 'run_command', side_effect=self.fake_command), \
+             patch.object(native_verifier, 'verify', return_value={'status': 'failed'}), \
+             self.assertRaisesRegex(m.ProvenanceError, 'did not pass'):
+            m.run_fresh_verify(self.root)
+        with patch.object(m, 'run_command', return_value='invalid-revision'), \
+             self.assertRaisesRegex(m.ProvenanceError, 'revision'):
+            m._git_identity(self.root)
+
 if __name__=='__main__':unittest.main()
